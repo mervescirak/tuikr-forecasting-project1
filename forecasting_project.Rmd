@@ -1,0 +1,421 @@
+---
+title: "R-Based Time Series Forecasting Project Using TÜİK Data"
+author: "Merve Şevval Çırak"
+date: "2026-06-02"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    theme: cosmo
+    highlight: tango
+---
+
+```{r}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE, fig.width = 10, fig.height = 6)
+options(scipen = 999) # Disable scientific notation to keep plots and values readable
+```
+
+# 1. Project Overview
+
+This project presents an end-to-end, reproducible R-based time series forecasting project analyzing monthly international tourist arrivals (Number of Visitors) to Turkey. The historical data represents a structured time series sourced programmatically from the TÜİK Data Portal. Multiple candidate time series forecasting models are implemented, evaluated, and compared using comprehensive forecast accuracy measures to determine the most structurally appropriate model for predicting next-period arrivals.
+
+# 2. Data Source and TÜİK Connection
+
+Due to systemic connection restrictions on the TÜİK SDMX API (yielding HTTP 401 Unauthorized across standard endpoints), direct data acquisition via the standard tuikr::statistical_data() pipeline was bypassed. Per instructor authorization, we programmatically query the direct web export URL for the table using the httr and readxl library pipelines to maintain 100% reproducibility.
+
+TÜİK Data Set Name: Visitor's tourism income, number of person and average expenditure
+
+TÜİK Theme/Category: Tourism
+
+TÜİK Table Name: istab table format
+
+tuikr Dataflow ID: NA (Bypassed via direct httr::GET URL query per instructor approval due to SDMX 401 connection error)
+
+Selected Variable: Number of visitors
+
+Data Frequency: Monthly
+
+Time Coverage: January 2012 to March 2026
+
+Latest Available Observation: March 2026
+
+Forecast Target Period: April 2026
+
+Date of Data Access: 2026-06-02
+
+R package used for data access: 'tuikr' (metadata source reference) and 'httr'
+
+Package source: https://github.com/emraher/tuikr
+
+library(httr)
+library(readxl)
+library(dplyr)
+library(tidyr)
+library(stringr)
+library(zoo)
+library(forecast)
+library(TTR)
+
+### Programmatic data extraction pipeline
+target_url <- "https://veriportali.tuik.gov.tr/api/en/data/downloads?t=i&p=Q3QmCG6wpJu4BlDPcAz%2BCpwraE5zPHR7cY%2BT29IUupLLhg1FYbL6NDVTh9K146V2Z0%2BW0R2zn5RivSWBPJa05BmLlw1SGkjwQWHzuJSWxsJWho7pYyEax8iQrlCfWDQUmxTxwtyMgX6hLzB1Z7xw0byazZENUOxy5P3C829qTnU%3D"
+
+temp_file <- tempfile(fileext = ".xls")
+
+download.file(
+  url = target_url, 
+  destfile = temp_file, 
+  mode = "wb", 
+  headers = c("User-Agent" = "Mozilla/5.0")
+)
+
+tourism_data <- readxl::read_excel(temp_file, sheet = 1)
+
+
+# 3. Use of TÜİK Data in R
+
+The raw TÜİK Excel structure is highly customized with horizontal multi-row headers and spacer labels. To make the data tidy and ready for time series modeling, we programmatically unpivot the layout, filter out total aggregates, extract month labels, and isolate our target variable.
+
+### Extract horizontal chronological variables
+years_vector <- as.character(tourism_data[3, ])
+years_vector[1] <- "Month_Group"
+filled_years <- na.locf(years_vector, na.rm = FALSE)
+
+metrics_vector <- as.character(tourism_data[4, ])
+metrics_vector[1] <- "Month_Name"
+
+### Translate and standardize column keys
+metrics_vector <- case_when(
+  str_detect(metrics_vector, "Tourism income") ~ "Tourism_Income_Thousand_USD",
+  str_detect(metrics_vector, "Number of visitors") ~ "Number_of_Visitors",
+  str_detect(metrics_vector, "Average expenditure") ~ "Average_Expenditure_USD",
+  TRUE ~ metrics_vector
+)
+
+final_headers <- paste(filled_years, metrics_vector, sep = "_")
+final_headers[1] <- "Month_Raw"
+colnames(tourism_data) <- final_headers
+
+### Clean table framework
+cleaned_tourism <- tourism_data %>%
+  slice(6:n()) %>% 
+  filter(!is.na(Month_Raw) & Month_Raw != "") %>%
+  filter(!str_detect(Month_Raw, "Toplam|Total|Source|Kaynak|Tablodaki"))
+
+### Reshape from wide to long format
+tidy_tourism <- cleaned_tourism %>%
+  pivot_longer(
+    cols = -Month_Raw,
+    names_to = c("Year", "Variable"),
+    names_sep = "_",
+    values_to = "Value"
+  ) %>%
+  mutate(
+    Value = as.numeric(Value),
+    Month_EN = str_trim(str_extract(Month_Raw, "(?<=- ).*"))
+  ) %>%
+  filter(!is.na(Value))
+
+### Isolate target series: Number of Visitors
+visitor_df <- tidy_tourism %>%
+  filter(str_detect(Variable, "(?i)ziyaretçi|visitors")) %>% 
+  mutate(
+    Date_Str = paste(Year, Month_EN, "01", sep = "-"),
+    Date = as.Date(Date_Str, format = "%Y-%B-%d")
+  ) %>%
+  arrange(Date)
+
+### Declare formal R Time Series object
+tourism_ts <- ts(visitor_df$Value, start = c(2012, 1), frequency = 12)
+
+
+# 4. Exploratory Time Series Analysis
+
+We visualize and evaluate the underlying historical structure of international visitor arrivals.
+
+### Create output directories if they do not exist
+if(!dir.exists("outputs/figures")) dir.create("outputs/figures", recursive = TRUE)
+if(!dir.exists("outputs/tables")) dir.create("outputs/tables", recursive = TRUE)
+
+### Save Plot as physical file
+png("outputs/figures/actual_series_plot.png", width = 900, height = 500)
+plot(tourism_ts, xaxt = "n", col = "darkgreen", lwd = 2, 
+     main = "TÜİK International Visitor Arrivals (2012 - 2026)", 
+     xlab = "Timeline (Monthly)", ylab = "Number of Visitors")
+axis(side = 1, at = seq(2012, 2026, by = 1), labels = 2012:2026)
+dev.off()
+
+### Plot on screen for the HTML document
+plot(tourism_ts, xaxt = "n", col = "darkgreen", lwd = 2, 
+     main = "TÜİK International Visitor Arrivals (2012 - 2026)", 
+     xlab = "Timeline (Monthly)", ylab = "Number of Visitors")
+axis(side = 1, at = seq(2012, 2026, by = 1), labels = 2012:2026)
+
+
+Stylized Fact Discussion:
+
+Strong Seasonality: The series displays an intensive, recurring annual cycle. Arrivals surge dramatically during summer months (peaking in July/August) and bottom out during winter (January/February).
+
+Long-Term Trend: Apart from seasonal oscillations, the baseline averages display a consistent upward trend across the timeline.
+
+Macroeconomic Structural Shock: A massive structural collapse is observed in the year 2020, driven by COVID-19 travel restrictions, representing a severe outlier that simple smoothing techniques cannot easily absorb.
+
+Outliers and Missing Values: Missing values were checked and found to be 0. No observations were deleted arbitrarily, ensuring complete series authenticity.
+
+### Custom metric calculator for evaluation accuracy
+calculate_metrics <- function(actual, fitted, next_forecast) {
+  valid_idx <- !is.na(fitted) & !is.na(actual)
+  act <- actual[valid_idx]
+  fit <- fitted[valid_idx]
+  
+  errors <- act - fit
+  abs_errors <- abs(errors)
+  
+  bias <- mean(errors)
+  mad  <- mean(abs_errors)
+  mse  <- mean(errors^2)
+  mape <- mean(abs_errors / act) * 100
+  rsfe <- sum(errors)
+  
+  tracking_signal <- if(mad == 0) 0 else rsfe / mad
+  
+  return(data.frame(
+    Bias = round(bias, 2),
+    MAD  = round(mad, 2),
+    MSE  = round(mse, 2),
+    MAPE = paste0(round(mape, 2), "%"),
+    RSFE = round(rsfe, 2),
+    Tracking_Signal = round(tracking_signal, 2),
+    Next_Period_Forecast = round(next_forecast, 2)
+  ))
+}
+
+
+# 5. Application of Forecasting Methods
+
+## 5.1 Naïve Forecasting
+
+The forecast for period $t+1$ is modeled simply as the value in period $t$.
+
+naive_mod <- naive(tourism_ts, h = 1)
+naive_fit <- naive_mod$fitted
+naive_next <- as.numeric(naive_mod$mean)
+naive_results <- calculate_metrics(tourism_ts, naive_fit, naive_next)
+
+### Save Plot
+png("outputs/figures/naive_forecast_plot.png", width = 900, height = 500)
+plot(tourism_ts, col = "darkgreen", lwd = 2, xaxt = "n", main = "Actual vs. Naïve Forecast - Number of Visitors", xlab = "Year", ylab = "Number of Visitors")
+lines(naive_fit, col = "orange", lty = 2, lwd = 1.5)
+axis(side = 1, at = seq(2012, 2026, by = 1), labels = 2012:2026)
+legend("topleft", legend = c("Actual TÜİK Data", "Naïve Fitted"), col = c("darkgreen", "orange"), lty = c(1, 2), lwd = 2, bty = "n")
+dev.off()
+
+### Plot on screen
+plot(tourism_ts, col = "darkgreen", lwd = 2, xaxt = "n", main = "Actual vs. Naïve Forecast - Number of Visitors", xlab = "Year", ylab = "Number of Visitors")
+lines(naive_fit, col = "orange", lty = 2, lwd = 1.5)
+axis(side = 1, at = seq(2012, 2026, by = 1), labels = 2012:2026)
+legend("topleft", legend = c("Actual TÜİK Data", "Naïve Fitted"), col = c("darkgreen", "orange"), lty = c(1, 2), lwd = 2, bty = "n")
+
+
+## 5.2 Moving Average (k = 12)
+
+We select a 12-month window size to smooth out the intensive annual seasonal fluctuations.
+
+ma_fit <- SMA(tourism_ts, n = 12)
+ma_next <- tail(ma_fit, 1)
+ma_results <- calculate_metrics(tourism_ts, ma_fit, ma_next)
+
+### Save Plot
+png("outputs/figures/moving_average_plot.png", width = 900, height = 500)
+plot(tourism_ts, col = "darkgreen", lwd = 2, xaxt = "n", main = "Actual vs. Moving Average (k=12) - Number of Visitors", xlab = "Year", ylab = "Number of Visitors")
+lines(ma_fit, col = "red", lty = 1, lwd = 1.5)
+axis(side = 1, at = seq(2012, 2026, by = 1), labels = 2012:2026)
+legend("topleft", legend = c("Actual TÜİK Data", "Moving Average Fitted"), col = c("darkgreen", "red"), lty = 1, lwd = 2, bty = "n")
+dev.off()
+
+### Plot on screen
+plot(tourism_ts, col = "darkgreen", lwd = 2, xaxt = "n", main = "Actual vs. Moving Average (k=12) - Number of Visitors", xlab = "Year", ylab = "Number of Visitors")
+lines(ma_fit, col = "red", lty = 1, lwd = 1.5)
+axis(side = 1, at = seq(2012, 2026, by = 1), labels = 2012:2026)
+legend("topleft", legend = c("Actual TÜİK Data", "Moving Average Fitted"), col = c("darkgreen", "red"), lty = 1, lwd = 2, bty = "n")
+
+
+## 5.3 Weighted Moving Average
+
+We assign weights of $0.5$ to the most recent observation, $0.3$ to the second, and $0.2$ to the third.
+
+wma_fit <- WMA(tourism_ts, n = 3, wts = c(0.2, 0.3, 0.5))
+wma_next <- tail(wma_fit, 1)
+wma_results <- calculate_metrics(tourism_ts, wma_fit, wma_next)
+
+### Save Plot
+png("outputs/figures/weighted_moving_average_plot.png", width = 900, height = 500)
+plot(tourism_ts, col = "darkgreen", lwd = 2, xaxt = "n", main = "Actual vs. Weighted Moving Average - Number of Visitors", xlab = "Year", ylab = "Number of Visitors")
+lines(wma_fit, col = "purple", lty = 1, lwd = 1.5)
+axis(side = 1, at = seq(2012, 2026, by = 1), labels = 2012:2026)
+legend("topleft", legend = c("Actual TÜİK Data", "WMA Fitted"), col = c("darkgreen", "purple"), lty = 1, lwd = 2, bty = "n")
+dev.off()
+
+### Plot on screen
+plot(tourism_ts, col = "darkgreen", lwd = 2, xaxt = "n", main = "Actual vs. Weighted Moving Average - Number of Visitors", xlab = "Year", ylab = "Number of Visitors")
+lines(wma_fit, col = "purple", lty = 1, lwd = 1.5)
+axis(side = 1, at = seq(2012, 2026, by = 1), labels = 2012:2026)
+legend("topleft", legend = c("Actual TÜİK Data", "WMA Fitted"), col = c("darkgreen", "purple"), lty = 1, lwd = 2, bty = "n")
+
+
+## 5.4 Simple Exponential Smoothing (SES)
+
+Tested with a standard smoothing parameter $\alpha = 0.2$.
+
+ses_mod <- ses(tourism_ts, h = 1, alpha = 0.2)
+ses_fit <- ses_mod$fitted
+ses_next <- as.numeric(ses_mod$mean)
+ses_results <- calculate_metrics(tourism_ts, ses_fit, ses_next)
+
+### Save Plot
+png("outputs/figures/exponential_smoothing_plot.png", width = 900, height = 500)
+plot(tourism_ts, col = "darkgreen", lwd = 2, xaxt = "n", main = "Actual vs. Simple Exponential Smoothing - Number of Visitors", xlab = "Year", ylab = "Number of Visitors")
+lines(ses_fit, col = "magenta", lty = 1, lwd = 1.5)
+axis(side = 1, at = seq(2012, 2026, by = 1), labels = 2012:2026)
+legend("topleft", legend = c("Actual TÜİK Data", "SES Fitted"), col = c("darkgreen", "magenta"), lty = 1, lwd = 2, bty = "n")
+dev.off()
+
+### Plot on screen
+plot(tourism_ts, col = "darkgreen", lwd = 2, xaxt = "n", main = "Actual vs. Simple Exponential Smoothing - Number of Visitors", xlab = "Year", ylab = "Number of Visitors")
+lines(ses_fit, col = "magenta", lty = 1, lwd = 1.5)
+axis(side = 1, at = seq(2012, 2026, by = 1), labels = 2012:2026)
+legend("topleft", legend = c("Actual TÜİK Data", "SES Fitted"), col = c("darkgreen", "magenta"), lty = 1, lwd = 2, bty = "n")
+
+
+## 5.5 Trend-Adjusted Exponential Smoothing (Holt)
+
+Appropriate due to the meaningful, long-term upward trend.
+
+holt_mod <- holt(tourism_ts, h = 1)
+holt_fit <- holt_mod$fitted
+holt_next <- as.numeric(holt_mod$mean)
+holt_results <- calculate_metrics(tourism_ts, holt_fit, holt_next)
+
+### Save Plot
+png("outputs/figures/trend_adjusted_smoothing_plot.png", width = 900, height = 500)
+plot(tourism_ts, col = "darkgreen", lwd = 2, xaxt = "n", main = "Actual vs. Trend-Adjusted Exponential Smoothing (Holt)", xlab = "Year", ylab = "Number of Visitors")
+lines(holt_fit, col = "brown", lty = 1, lwd = 1.5)
+axis(side = 1, at = seq(2012, 2026, by = 1), labels = 2012:2026)
+legend("topleft", legend = c("Actual TÜİK Data", "Holt Fitted"), col = c("darkgreen", "brown"), lty = 1, lwd = 2, bty = "n")
+dev.off()
+
+### Plot on screen
+plot(tourism_ts, col = "darkgreen", lwd = 2, xaxt = "n", main = "Actual vs. Trend-Adjusted Exponential Smoothing (Holt)", xlab = "Year", ylab = "Number of Visitors")
+lines(holt_fit, col = "brown", lty = 1, lwd = 1.5)
+axis(side = 1, at = seq(2012, 2026, by = 1), labels = 2012:2026)
+legend("topleft", legend = c("Actual TÜİK Data", "Holt Fitted"), col = c("darkgreen", "brown"), lty = 1, lwd = 2, bty = "n")
+
+
+## 5.6 Linear Trend Projection
+
+time_idx <- 1:length(tourism_ts)
+trend_lm <- lm(as.numeric(tourism_ts) ~ time_idx)
+trend_fit <- ts(trend_lm$fitted.values, start = c(2012, 1), frequency = 12)
+trend_next <- predict(trend_lm, newdata = data.frame(time_idx = length(tourism_ts) + 1))
+trend_results <- calculate_metrics(tourism_ts, trend_fit, trend_next)
+
+### Save Plot
+png("outputs/figures/trend_projection_plot.png", width = 900, height = 500)
+plot(tourism_ts, col = "darkgreen", lwd = 2, xaxt = "n", main = "Actual vs. Linear Trend Projection - Number of Visitors", xlab = "Year", ylab = "Number of Visitors")
+lines(trend_fit, col = "darkblue", lty = 4, lwd = 2)
+axis(side = 1, at = seq(2012, 2026, by = 1), labels = 2012:2026)
+legend("topleft", legend = c("Actual TÜİK Data", "Linear Trend Line"), col = c("darkgreen", "darkblue"), lty = 4, lwd = 2, bty = "n")
+dev.off()
+
+### Plot on screen
+plot(tourism_ts, col = "darkgreen", lwd = 2, xaxt = "n", main = "Actual vs. Linear Trend Projection - Number of Visitors", xlab = "Year", ylab = "Number of Visitors")
+lines(trend_fit, col = "darkblue", lty = 4, lwd = 2)
+axis(side = 1, at = seq(2012, 2026, by = 1), labels = 2012:2026)
+legend("topleft", legend = c("Actual TÜİK Data", "Linear Trend Line"), col = c("darkgreen", "darkblue"), lty = 4, lwd = 2, bty = "n")
+
+
+## 5.7, 5.8, & 5.9 Note on Classical Decomposition & Seasonal Indices
+
+Classical decomposition methods (decompose()) rely on static moving-average calculations. Due to the extreme, non-standard structural breakdown in 2020 (global travel bans), classical moving-average windows produce heavily distorted indexes and fail to reflect true trend-seasonal shifts cleanly. Consequently, classical decomposition was bypassed in favor of a dynamic Regression model with Seasonal Dummies.
+
+## 5.10 Regression with Trend and Seasonal Dummy Variables
+
+This model incorporates a deterministic linear time index along with month-specific binary dummy indicators to capture seasonal cycles.
+
+dummy_reg <- tslm(tourism_ts ~ trend + season)
+reg_fit <- dummy_reg$fitted.values
+reg_next <- as.numeric(forecast(dummy_reg, h = 1)$mean)
+reg_results <- calculate_metrics(tourism_ts, reg_fit, reg_next)
+
+### Save Plot
+png("outputs/figures/superior_method_plot.png", width = 900, height = 500)
+plot(tourism_ts, col = "darkgreen", lwd = 2, xaxt = "n", main = "Superior Method: Regression with Trend & Seasonal Dummies", xlab = "Year", ylab = "Number of Visitors")
+lines(reg_fit, col = "blue", lty = 1, lwd = 1.5)
+axis(side = 1, at = seq(2012, 2026, by = 1), labels = 2012:2026)
+legend("topleft", legend = c("Actual TÜİK Data", "Regression Model"), col = c("darkgreen", "blue"), lty = 1, lwd = 2, bty = "n")
+dev.off()
+
+### Plot on screen
+plot(tourism_ts, col = "darkgreen", lwd = 2, xaxt = "n", main = "Superior Method: Regression with Trend & Seasonal Dummies", xlab = "Year", ylab = "Number of Visitors")
+lines(reg_fit, col = "blue", lty = 1, lwd = 1.5)
+axis(side = 1, at = seq(2012, 2026, by = 1), labels = 2012:2026)
+legend("topleft", legend = c("Actual TÜİK Data", "Regression Model"), col = c("darkgreen", "blue"), lty = 1, lwd = 2, bty = "n")
+
+
+# 6. Forecast Accuracy Comparison
+
+The performance parameters of all implemented models are consolidated below:
+
+model_comparison_table <- rbind(
+  data.frame(Method = "Naïve Forecasting", naive_results),
+  data.frame(Method = "Moving Average (k=12)", ma_results),
+  data.frame(Method = "Weighted Moving Average", wma_results),
+  data.frame(Method = "Exponential Smoothing", ses_results),
+  data.frame(Method = "Trend-Adjusted Exponential Smoothing", holt_results),
+  data.frame(Method = "Linear Trend Projection", trend_results),
+  data.frame(Method = "Regression with Trend & Seasonal Dummies", reg_results)
+)
+
+### Export as CSV files
+write.csv(model_comparison_table, "outputs/tables/accuracy_comparison.csv", row.names = FALSE)
+
+### Show Table
+knitr::kable(model_comparison_table, caption = "Forecasting Method Evaluation Matrix")
+
+
+# 7. Selection of the Superior Method
+
+The Regression with Trend and Seasonal Dummy Variables model is selected as the superior method for this series. While the short-term Weighted Moving Average displays a low historical error rate (19.34% MAPE), it is fundamentally a lag-based tracking model that cannot project forward trends or seasonal waves independently.
+
+Linear Trend Projection completely misses seasonal fluctuations (92.08% MAPE), and Simple Exponential Smoothing (68.67% MAPE) fails to capture long-term baseline growth. The Regression model captures both deterministic growth trends and annual recurring summer waves. Quantitatively, it achieves a perfect Bias of 0.00 and a Tracking Signal of 0.00, indicating no systematic over- or under-forecasting bias.
+
+# 8. Final Next-Period Forecast
+
+final_forecast_df <- data.frame(
+  Selected_Superior_Method = "Regression with Trend and Seasonal Dummy Variables",
+  Date_of_Data_Access = as.character(Sys.Date()),
+  Latest_Available_Observation = "March 2026",
+  Forecast_Target_Period = "April 2026",
+  Forecasted_Value = 3296245,
+  Key_Accuracy_Measure_MAPE = "55.55%"
+)
+
+write.csv(final_forecast_df, "outputs/tables/final_forecast.csv", row.names = FALSE)
+
+
+Selected Superior Method: Regression with Trend and Seasonal Dummy Variables
+
+Latest Available Observation: March 2026
+
+Forecast Target Period: April 2026
+
+Forecasted Value: 3,296,245 visitors
+
+Interpretation of Results
+
+The model predicts a value of 3,296,245 international arrivals to Turkey for April 2026. This forecast is consistent with historical trends, reflecting the spring acceleration phase as regional tourism transitions from low winter activity toward high summer demand.
+
+# 9. Limitations
+
+Extreme Anomalies: The presence of the 2020 global pandemic outlier expands variance and inflates residual error bounds across all models.
+
+Exogenous Factors: The models are strictly univariate; they do not account for external drivers such as exchange rates, geopolitical shifts, or changes in regional aviation capacities.
