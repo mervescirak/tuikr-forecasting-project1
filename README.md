@@ -1,8 +1,8 @@
-TÜİK Time Series Forecasting Project: Number of International Visitors
+# TÜİK Time Series Forecasting Project: Number of International Visitors
 
 This repository contains an end-to-end, reproducible R-based time series forecasting project analyzing monthly international tourist arrivals (Number of Visitors) to Turkey. The historical data represents a structured time series sourced programmatically from the official TÜİK Data Portal.
 
-1.  Project Specifications
+## 1.  Project Specifications
 
 TÜİK Data Set Name: Visitor's tourism income, number of person and average expenditure
 
@@ -26,11 +26,11 @@ Date of Data Access: 2026-06-02
 
 Key Package Dependencies: forecast, TTR, httr, readxl, dplyr, tidyr, stringr, zoo
 
-2.  Analytical Research Objective
+## 2.  Analytical Research Objective
 
 To accurately forecast international tourist arrivals for April 2026 using seven distinct candidate time series models, evaluating their forecasting accuracy metrics to determine a superior, unbiased model. This forecast supports hospitality operators, regional airlines, and government planning agencies in optimizing resource allocation and predicting spring tourism demand.
 
-3.  Exploratory Data Insights (Stylized Facts)
+## 3.  Exploratory Data Insights (Stylized Facts)
 
 Intense Annual Seasonality: Highly regular, recurring annual wave cycles with clear peaks in July and August (high summer) and troughs in January and February (low winter).
 
@@ -52,13 +52,13 @@ All performance parameters compiled across the candidate algorithms are summariz
 | Linear Trend Projection | 0.00 | 1635872.90 | 3707746726175 | 92.08% | 0 | 0.00 | 4,427,941 |
 | Regression with Trend & Dummies | 0.00 | 766334.60 | 1149504270815 | 55.55% | 0 | 0.00 | 3,296,245 |
 
-5.  Superior Model Selection and Justification
+## 5.  Superior Model Selection and Justification
 
 The Regression with Trend and Seasonal Dummy Variables model is selected as the superior method. While the short-term Weighted Moving Average yields a lower historical MAPE (19.34%), it is a lag-based tracking mechanism that cannot project long-term structural shifts or seasonal cycles into future horizons independently. Classical decomposition models were bypassed due to the extreme 2020 pandemic anomaly, which heavily distorts static moving-average indexes.
 
 The regression model successfully balances baseline growth alongside month-specific binary dummy indicators to map out annual seasonality. Quantitatively, it achieves a perfect Bias of 0.00 and a Tracking Signal of 0.00, proving it is entirely free from systematic over- or under-forecasting tendencies.
 
-6.  Next-Period Forecast & Interpretation
+## 6.  Next-Period Forecast & Interpretation
 
 Selected Model: Regression with Trend and Seasonal Dummy Variables
 
@@ -92,7 +92,7 @@ tuikr-forecasting-project1/
         └── superior_method_plot.png
 ```
 
-8.  Author
+## 8.  Author
 
 Student Name: Merve Şevval Çırak
 
